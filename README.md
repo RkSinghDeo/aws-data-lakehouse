@@ -93,7 +93,12 @@ aws-data-lakehouse/
 ## Quick Start
 
 ```bash
-pip install poetry && poetry install
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# Same checks CI runs: unit tests and a local synth (no AWS calls)
+pytest -q
+python app.py
 
 # Deploy to dev
 cdk deploy --context account=ACCOUNT_ID --context env=dev
