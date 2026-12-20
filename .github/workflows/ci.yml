@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-synth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Unit tests
+        run: pytest -q
+
+      # The Glue scripts import awsglue, which only exists inside a Glue
+      # runtime, so they are never imported by the tests. Compiling them at
+      # least catches syntax errors before a job fails on its first run.
+      - name: Compile Glue job scripts
+        run: python -m py_compile glue_jobs/*.py
+
+      # app.py calls app.synth() itself, so the node CDK CLI is not needed.
+      # Nothing is deployed and no AWS credentials are used.
+      - name: CDK synth
+        env:
+          CDK_OUTDIR: cdk.out
+        run: |
+          python app.py
+          test -f cdk.out/AwsDataLakehouseStack.template.json
