@@ -13,4 +13,3 @@ dist/
 node_modules/
 dbt/target/
 dbt/dbt_packages/
-.github/
