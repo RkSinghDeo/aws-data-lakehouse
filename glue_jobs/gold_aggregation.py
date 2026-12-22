@@ -39,16 +39,9 @@ DATABASE = args["DATABASE"]
 GOLD_BUCKET = args["GOLD_BUCKET"]
 ENV = args["ENV"]
 
-spark.conf.set("spark.sql.catalog.glue_catalog", "org.apache.iceberg.spark.SparkCatalog")
-spark.conf.set(
-    "spark.sql.catalog.glue_catalog.catalog-impl",
-    "org.apache.iceberg.aws.glue.GlueCatalog",
-)
-spark.conf.set("spark.sql.catalog.glue_catalog.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-spark.conf.set(
-    "spark.sql.extensions",
-    "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-)
+# The Iceberg catalog and SQL extensions are set through the --conf job argument in
+# infrastructure/constructs/glue_jobs.py. spark.sql.extensions is a static setting,
+# so setting it here raises an error.
 
 # Enable Iceberg vectorized reads for Redshift Serverless compatibility
 spark.conf.set("spark.sql.iceberg.vectorization.enabled", "true")
@@ -70,6 +63,12 @@ def daily_event_summary(silver_df: DataFrame) -> DataFrame:
     )
 
 
+def table_exists(full_table: str) -> bool:
+    """True if the Iceberg table is already in the catalog."""
+    catalog, database, table = full_table.split(".")
+    return bool(spark.sql(f"SHOW TABLES IN {catalog}.{database} LIKE '{table}'").count())
+
+
 def upsert_gold(source: DataFrame, table_name: str, merge_keys: list[str]) -> None:
     """
     MERGE INTO Gold Iceberg table using Iceberg SparkSQL.
@@ -78,23 +77,24 @@ def upsert_gold(source: DataFrame, table_name: str, merge_keys: list[str]) -> No
     S3 write amplification compared to INSERT OVERWRITE patterns.
     """
     full_table = f"glue_catalog.{DATABASE}_gold.{table_name}"
-    source.createOrReplaceTempView("source_data")
 
-    merge_condition = " AND ".join(f"target.{k} = source.{k}" for k in merge_keys)
-
-    try:
-        spark.sql(f"""
-            MERGE INTO {full_table} AS target
-            USING source_data AS source
-            ON {merge_condition}
-            WHEN MATCHED THEN UPDATE SET *
-            WHEN NOT MATCHED THEN INSERT *
-        """)
-        logger.info("MERGE INTO %s on keys=%s — %d source rows", full_table, merge_keys, source.count())
-    except Exception:
-        # Table doesn't exist yet — create it
-        source.writeTo(full_table).partitionedBy("event_date").createOrReplace()
+    # Only create when the table is really missing. This used to catch any MERGE
+    # error and replace the table, so one bad run could wipe Gold.
+    if not table_exists(full_table):
+        source.writeTo(full_table).partitionedBy(F.col("event_date")).create()
         logger.info("Created Gold table %s with %d rows", full_table, source.count())
+        return
+
+    source.createOrReplaceTempView("source_data")
+    merge_condition = " AND ".join(f"target.{k} = source.{k}" for k in merge_keys)
+    spark.sql(f"""
+        MERGE INTO {full_table} AS target
+        USING source_data AS source
+        ON {merge_condition}
+        WHEN MATCHED THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+    logger.info("MERGE INTO %s on keys=%s, %d source rows", full_table, merge_keys, source.count())
 
 
 def main() -> None:

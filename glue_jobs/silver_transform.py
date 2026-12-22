@@ -41,16 +41,9 @@ DATABASE = args["DATABASE"]
 SILVER_BUCKET = args["SILVER_BUCKET"]
 ENV = args["ENV"]
 
-spark.conf.set("spark.sql.catalog.glue_catalog", "org.apache.iceberg.spark.SparkCatalog")
-spark.conf.set(
-    "spark.sql.catalog.glue_catalog.catalog-impl",
-    "org.apache.iceberg.aws.glue.GlueCatalog",
-)
-spark.conf.set("spark.sql.catalog.glue_catalog.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-spark.conf.set(
-    "spark.sql.extensions",
-    "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-)
+# The Iceberg catalog and SQL extensions are set through the --conf job argument in
+# infrastructure/constructs/glue_jobs.py. spark.sql.extensions is a static setting,
+# so setting it here raises an error.
 
 
 def deduplicate(df: DataFrame, id_col: str, order_col: str = "_ingested_at") -> DataFrame:
@@ -73,6 +66,12 @@ def validate_not_null(df: DataFrame, required_cols: list[str]) -> tuple[DataFram
     return valid, invalid_count
 
 
+def table_exists(full_table: str) -> bool:
+    """True if the Iceberg table is already in the catalog."""
+    catalog, database, table = full_table.split(".")
+    return bool(spark.sql(f"SHOW TABLES IN {catalog}.{database} LIKE '{table}'").count())
+
+
 def merge_into_silver(source: DataFrame, table_name: str, merge_key: str) -> None:
     """
     MERGE INTO Silver Iceberg table — insert new rows, update changed rows.
@@ -80,8 +79,19 @@ def merge_into_silver(source: DataFrame, table_name: str, merge_key: str) -> Non
     """
     full_table = f"glue_catalog.{DATABASE}_silver.{table_name}"
 
-    # Create table if it doesn't exist
-    source.writeTo(full_table).createOrReplace()
+    if not table_exists(full_table):
+        source.writeTo(full_table).create()
+        logger.info("Created %s", full_table)
+        return
+
+    source.createOrReplaceTempView("silver_source")
+    spark.sql(f"""
+        MERGE INTO {full_table} AS target
+        USING silver_source AS source
+        ON target.{merge_key} = source.{merge_key}
+        WHEN MATCHED THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
 
     logger.info("Merged %d rows into %s on key=%s", source.count(), full_table, merge_key)
 

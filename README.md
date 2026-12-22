@@ -85,7 +85,9 @@ aws-data-lakehouse/
 ├── dbt/
 │   ├── models/staging/stg_events.sql   # Staging view over Gold Iceberg
 │   └── models/marts/finance/           # Finance mart (revenue, MTD, 7d rolling)
-└── tests/unit/test_transforms.py       # pytest — dedup, validation, aggregation logic
+└── tests/
+    ├── unit/                           # Job settings and transform rules
+    └── integration/                    # Runs the 3 jobs twice on real Iceberg tables
 ```
 
 ---
@@ -94,11 +96,14 @@ aws-data-lakehouse/
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Same checks CI runs: unit tests and a local synth (no AWS calls)
 pytest -q
 python app.py
+
+# Also run the jobs against real Iceberg tables (needs Java, downloads the Iceberg jar)
+ICEBERG_TESTS=1 pytest -q
 
 # Deploy to dev
 cdk deploy --context account=ACCOUNT_ID --context env=dev
