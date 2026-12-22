@@ -1,0 +1,6 @@
+# The About box and topics for this repo. The Settings GitHub App applies this
+# on push to main, so changes here are reviewed and versioned like code.
+repository:
+  description: "Bronze, silver and gold lakehouse on S3 with Apache Iceberg, Glue PySpark jobs and dbt on Redshift Serverless, deployed with CDK."
+  homepage: https://rksinghdeo.github.io
+  topics: apache-iceberg, aws-glue, pyspark, redshift, aws-cdk
