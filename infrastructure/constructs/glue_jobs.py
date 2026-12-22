@@ -60,6 +60,21 @@ class MedallionGlueJobs(Construct):
             "--ENV": env_name,
         }
 
+        def iceberg_args(bucket: s3.Bucket) -> dict[str, str]:
+            """Turn on Iceberg for a job that writes to the given layer's bucket.
+
+            Glue takes one --conf argument, so extra settings are chained inside it.
+            """
+            catalog = "spark.sql.catalog.glue_catalog"
+            settings = [
+                "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+                f"{catalog}=org.apache.iceberg.spark.SparkCatalog",
+                f"{catalog}.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog",
+                f"{catalog}.io-impl=org.apache.iceberg.aws.s3.S3FileIO",
+                f"{catalog}.warehouse=s3://{bucket.bucket_name}/warehouse/",
+            ]
+            return {"--datalake-formats": "iceberg", "--conf": " --conf ".join(settings)}
+
         # Bronze ingestion job
         glue.CfnJob(
             self,
@@ -78,7 +93,7 @@ class MedallionGlueJobs(Construct):
             default_arguments={
                 **common_args,
                 "--job-bookmark-option": "job-bookmark-enable",
-                "--datalake-formats": "iceberg",
+                **iceberg_args(bronze_bucket),
             },
             execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=3),
             description="Ingest raw S3 data into Bronze Iceberg tables",
@@ -101,7 +116,7 @@ class MedallionGlueJobs(Construct):
             timeout=90,
             default_arguments={
                 **common_args,
-                "--datalake-formats": "iceberg",
+                **iceberg_args(silver_bucket),
             },
             description="Validate, cast, and deduplicate Bronze → Silver Iceberg tables",
         )
@@ -123,7 +138,7 @@ class MedallionGlueJobs(Construct):
             timeout=60,
             default_arguments={
                 **common_args,
-                "--datalake-formats": "iceberg",
+                **iceberg_args(gold_bucket),
             },
             description="Aggregate Silver → Gold business marts via Iceberg MERGE INTO",
         )

@@ -18,18 +18,26 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
-      - name: Unit tests
+      # ICEBERG_TESTS runs the three jobs twice against real Iceberg tables.
+      - name: Tests
         run: pytest -q
+        env:
+          ICEBERG_TESTS: "1"
 
-      # The Glue scripts import awsglue, which only exists inside a Glue
-      # runtime, so they are never imported by the tests. Compiling them at
-      # least catches syntax errors before a job fails on its first run.
+      # awsglue only exists inside a Glue runtime, so the tests use stand-ins
+      # for it. Compiling the scripts is a quick extra check.
       - name: Compile Glue job scripts
         run: python -m py_compile glue_jobs/*.py
 

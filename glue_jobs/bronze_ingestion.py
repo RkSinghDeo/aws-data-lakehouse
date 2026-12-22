@@ -44,14 +44,9 @@ BRONZE_BUCKET = args["BRONZE_BUCKET"]
 DATABASE = args["DATABASE"]
 ENV = args["ENV"]
 
-# ── Iceberg configuration ─────────────────────────────────────────────────────
-spark.conf.set("spark.sql.catalog.glue_catalog", "org.apache.iceberg.spark.SparkCatalog")
-spark.conf.set(
-    "spark.sql.catalog.glue_catalog.catalog-impl",
-    "org.apache.iceberg.aws.glue.GlueCatalog",
-)
-spark.conf.set("spark.sql.catalog.glue_catalog.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-spark.conf.set("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+# The Iceberg catalog and SQL extensions are set through the --conf job argument in
+# infrastructure/constructs/glue_jobs.py. spark.sql.extensions is a static setting,
+# so setting it here raises an error.
 
 
 def read_raw(source_path: str, format: str = "json") -> DataFrame:
@@ -79,14 +74,28 @@ def add_metadata_columns(df: DataFrame) -> DataFrame:
     )
 
 
+def table_exists(full_table: str) -> bool:
+    """True if the Iceberg table is already in the catalog."""
+    catalog, database, table = full_table.split(".")
+    return bool(spark.sql(f"SHOW TABLES IN {catalog}.{database} LIKE '{table}'").count())
+
+
 def write_iceberg(df: DataFrame, table_name: str, partition_by: list[str] | None = None) -> None:
-    """Write DataFrame to an Iceberg table, creating it if it doesn't exist."""
+    """Append to an Iceberg table, creating it on the first run.
+
+    The job bookmark means df only holds files that are new since the last run,
+    so replacing the table here would throw away everything loaded before.
+    If a run fails after the append, the retry can add the same rows twice.
+    Silver removes those by event_id.
+    """
     full_table = f"glue_catalog.{DATABASE}_bronze.{table_name}"
 
-    if partition_by:
-        df.writeTo(full_table).partitionedBy(*partition_by).createOrReplace()
+    if table_exists(full_table):
+        df.writeTo(full_table).append()
+    elif partition_by:
+        df.writeTo(full_table).partitionedBy(*(F.col(c) for c in partition_by)).create()
     else:
-        df.writeTo(full_table).createOrReplace()
+        df.writeTo(full_table).create()
 
     logger.info(
         "Wrote %d rows to %s",
@@ -102,6 +111,9 @@ def main() -> None:
     raw_path = f"s3://{BRONZE_BUCKET}/raw/events/"
     try:
         df = read_raw(raw_path, format="json")
+        if not df.columns:
+            logger.info("No new files since the last run, nothing to load")
+            return
         df = add_metadata_columns(df)
 
         # Coerce event_time to timestamp if present
